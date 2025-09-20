@@ -2,10 +2,11 @@ import sys
 import json
 import os
 import traceback
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Set
 from datetime import timedelta
 from enum import Enum
 from pathlib import Path
+from dataclasses import dataclass, field
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -31,26 +32,44 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, QTimer, Signal, QThread
 from PySide6.QtGui import QFont, QPalette, QColor, QAction
-
-try:
-    import truck_telemetry as tt
-except ImportError:
-    print("truck_telemetryライブラリがインストールされていません。")
-    print("以下のコマンドでインストールしてください:")
-    print("pip install truck-telemetry")
-    sys.exit(1)
+import truck_telemetry as tt
 
 
 class GameType(Enum):
-    """ゲームタイプの列挙型"""
+    """ゲームタイプ定義"""
 
     UNKNOWN = 0
     ETS2 = 1
     ATS = 2
 
 
+class Constants:
+    """定数定義"""
+
+    # 更新閾値
+    SPEED_UPDATE_THRESHOLD = 0.5  # km/h
+    RPM_UPDATE_THRESHOLD = 50  # rpm
+    FUEL_UPDATE_THRESHOLD = 0.1  # L
+    DISTANCE_UPDATE_THRESHOLD = 0.1  # km
+
+    # 更新間隔
+    TELEMETRY_UPDATE_INTERVAL_MS = 100  # テレメトリー更新間隔
+    UI_CRITICAL_UPDATE_INTERVAL_MS = 500  # 重要UI更新間隔
+
+    # カラー定義
+    COLOR_GOOD = "#4CAF50"
+    COLOR_WARNING = "#FF9800"
+    COLOR_DANGER = "#F44336"
+    COLOR_NEUTRAL = "#E0E0E0"
+
+    # RPMゾーン
+    RPM_ZONE_NORMAL = 0
+    RPM_ZONE_WARNING = 1
+    RPM_ZONE_DANGER = 2
+
+
 class UnitSettings:
-    """単位設定クラス"""
+    """単位設定"""
 
     def __init__(self):
         self.speed_unit = "km/h"
@@ -77,26 +96,26 @@ class UnitSettings:
 
 
 class Settings:
-    """アプリケーション設定クラス"""
+    """アプリケーション設定"""
 
     CONFIG_FILE = "telemetry_settings.json"
 
     def __init__(self):
-        self.ets2_units = UnitSettings()
-        self.ats_units = UnitSettings()
+        self.ets2_unit = UnitSettings()
+        self.ats_unit = UnitSettings()
 
         # デフォルト設定
-        self.ets2_units.speed_unit = "km/h"
-        self.ets2_units.distance_unit = "km"
-        self.ets2_units.fuel_unit = "L"
-        self.ets2_units.weight_unit = "kg"
-        self.ets2_units.currency_symbol = "€"
+        self.ets2_unit.speed_unit = "km/h"
+        self.ets2_unit.distance_unit = "km"
+        self.ets2_unit.fuel_unit = "L"
+        self.ets2_unit.weight_unit = "kg"
+        self.ets2_unit.currency_symbol = "€"
 
-        self.ats_units.speed_unit = "mph"
-        self.ats_units.distance_unit = "mi"
-        self.ats_units.fuel_unit = "gal"
-        self.ats_units.weight_unit = "lbs"
-        self.ats_units.currency_symbol = "$"
+        self.ats_unit.speed_unit = "mph"
+        self.ats_unit.distance_unit = "mi"
+        self.ats_unit.fuel_unit = "gal"
+        self.ats_unit.weight_unit = "lbs"
+        self.ats_unit.currency_symbol = "$"
 
         self.load()
 
@@ -107,18 +126,18 @@ class Settings:
                 with open(self.CONFIG_FILE, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     if "ets2" in data:
-                        self.ets2_units.from_dict(data["ets2"])
+                        self.ets2_unit.from_dict(data["ets2"])
                     if "ats" in data:
-                        self.ats_units.from_dict(data["ats"])
+                        self.ats_unit.from_dict(data["ats"])
             except Exception as e:
                 print(f"設定ファイルの読み込みエラー: {e}")
 
     def save(self):
         """設定を保存する"""
         try:
-            data = {"ets2": self.ets2_units.to_dict(), "ats": self.ats_units.to_dict()}
+            data = {"ets2": self.ets2_unit.to_dict(), "ats": self.ats_unit.to_dict()}
             with open(self.CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=4, ensure_ascii=False)
+                json.dump(data, f, indent=2, ensure_ascii=False)
         except Exception as e:
             print(f"設定ファイルの保存エラー: {e}")
 
@@ -148,41 +167,41 @@ class SettingsDialog(QDialog):
         ets2_layout.addWidget(QLabel("Euro Truck Simulator 2 設定"), 0, 0, 1, 2)
 
         # ETS2速度単位
-        ets2_layout.addWidget(QLabel("速度単位:"), 1, 0)
+        ets2_layout.addWidget(QLabel("速度単位: "), 1, 0)
         self.ets2_speed = QComboBox()
         self.ets2_speed.addItems(["km/h", "mph"])
-        self.ets2_speed.setCurrentText(self.settings.ets2_units.speed_unit)
+        self.ets2_speed.setCurrentText(self.settings.ets2_unit.speed_unit)
         ets2_layout.addWidget(self.ets2_speed, 1, 1)
 
         # ETS2距離単位
-        ets2_layout.addWidget(QLabel("距離単位:"), 2, 0)
+        ets2_layout.addWidget(QLabel("距離単位: "), 2, 0)
         self.ets2_distance = QComboBox()
         self.ets2_distance.addItems(["km", "mi"])
-        self.ets2_distance.setCurrentText(self.settings.ets2_units.distance_unit)
+        self.ets2_distance.setCurrentText(self.settings.ets2_unit.distance_unit)
         ets2_layout.addWidget(self.ets2_distance, 2, 1)
 
         # ETS2燃料単位
-        ets2_layout.addWidget(QLabel("燃料単位:"), 3, 0)
+        ets2_layout.addWidget(QLabel("燃料単位: "), 3, 0)
         self.ets2_fuel = QComboBox()
         self.ets2_fuel.addItems(["L", "gal"])
-        self.ets2_fuel.setCurrentText(self.settings.ets2_units.fuel_unit)
+        self.ets2_fuel.setCurrentText(self.settings.ets2_unit.fuel_unit)
         ets2_layout.addWidget(self.ets2_fuel, 3, 1)
 
         # ETS2重量単位
-        ets2_layout.addWidget(QLabel("重量単位:"), 4, 0)
+        ets2_layout.addWidget(QLabel("重量単位: "), 4, 0)
         self.ets2_weight = QComboBox()
         self.ets2_weight.addItems(["kg", "lbs", "t"])
-        self.ets2_weight.setCurrentText(self.settings.ets2_units.weight_unit)
+        self.ets2_weight.setCurrentText(self.settings.ets2_unit.weight_unit)
         ets2_layout.addWidget(self.ets2_weight, 4, 1)
 
-        # ETS2通貨
-        ets2_layout.addWidget(QLabel("通貨記号:"), 5, 0)
+        # ETS2通貨記号
+        ets2_layout.addWidget(QLabel("通貨記号: "), 5, 0)
         self.ets2_currency = QComboBox()
         self.ets2_currency.addItems(["€", "$", "£", "¥"])
-        self.ets2_currency.setCurrentText(self.settings.ets2_units.currency_symbol)
+        self.ets2_currency.setCurrentText(self.settings.ets2_unit.currency_symbol)
         ets2_layout.addWidget(self.ets2_currency, 5, 1)
 
-        # プリセットボタン（ETS2）
+        # プリセットボタン (ETS2)
         ets2_preset_layout = QHBoxLayout()
         ets2_metric_btn = QPushButton("メートル法に設定")
         ets2_metric_btn.clicked.connect(lambda: self.set_ets2_preset("metric"))
@@ -203,38 +222,38 @@ class SettingsDialog(QDialog):
         ats_layout.addWidget(QLabel("American Truck Simulator 設定"), 0, 0, 1, 2)
 
         # ATS速度単位
-        ats_layout.addWidget(QLabel("速度単位:"), 1, 0)
+        ats_layout.addWidget(QLabel("速度単位: "), 1, 0)
         self.ats_speed = QComboBox()
-        self.ats_speed.addItems(["mph", "km/h"])
-        self.ats_speed.setCurrentText(self.settings.ats_units.speed_unit)
+        self.ats_speed.addItems(["km/h", "mph"])
+        self.ats_speed.setCurrentText(self.settings.ats_unit.speed_unit)
         ats_layout.addWidget(self.ats_speed, 1, 1)
 
         # ATS距離単位
-        ats_layout.addWidget(QLabel("距離単位:"), 2, 0)
+        ats_layout.addWidget(QLabel("距離単位: "), 2, 0)
         self.ats_distance = QComboBox()
-        self.ats_distance.addItems(["mi", "km"])
-        self.ats_distance.setCurrentText(self.settings.ats_units.distance_unit)
+        self.ats_distance.addItems(["km", "mi"])
+        self.ats_distance.setCurrentText(self.settings.ats_unit.distance_unit)
         ats_layout.addWidget(self.ats_distance, 2, 1)
 
         # ATS燃料単位
-        ats_layout.addWidget(QLabel("燃料単位:"), 3, 0)
+        ats_layout.addWidget(QLabel("燃料単位: "), 3, 0)
         self.ats_fuel = QComboBox()
-        self.ats_fuel.addItems(["gal", "L"])
-        self.ats_fuel.setCurrentText(self.settings.ats_units.fuel_unit)
+        self.ats_fuel.addItems(["L", "gal"])
+        self.ats_fuel.setCurrentText(self.settings.ats_unit.fuel_unit)
         ats_layout.addWidget(self.ats_fuel, 3, 1)
 
         # ATS重量単位
-        ats_layout.addWidget(QLabel("重量単位:"), 4, 0)
+        ats_layout.addWidget(QLabel("重量単位: "), 4, 0)
         self.ats_weight = QComboBox()
-        self.ats_weight.addItems(["lbs", "kg", "t"])
-        self.ats_weight.setCurrentText(self.settings.ats_units.weight_unit)
+        self.ats_weight.addItems(["kg", "lbs", "t"])
+        self.ats_weight.setCurrentText(self.settings.ats_unit.weight_unit)
         ats_layout.addWidget(self.ats_weight, 4, 1)
 
-        # ATS通貨
-        ats_layout.addWidget(QLabel("通貨記号:"), 5, 0)
+        # ATS通貨記号
+        ats_layout.addWidget(QLabel("通貨記号: "), 5, 0)
         self.ats_currency = QComboBox()
-        self.ats_currency.addItems(["$", "€", "£", "¥"])
-        self.ats_currency.setCurrentText(self.settings.ats_units.currency_symbol)
+        self.ats_currency.addItems(["€", "$", "£", "¥"])
+        self.ats_currency.setCurrentText(self.settings.ats_unit.currency_symbol)
         ats_layout.addWidget(self.ats_currency, 5, 1)
 
         # プリセットボタン（ATS）
@@ -263,7 +282,7 @@ class SettingsDialog(QDialog):
 
         self.setLayout(layout)
 
-    def set_ets2_preset(self, preset):
+    def set_ets2_preset(self, preset: str):
         """ETS2のプリセットを設定"""
         if preset == "metric":
             self.ets2_speed.setCurrentText("km/h")
@@ -325,95 +344,125 @@ class GameConfig:
         if game_type == GameType.ETS2:
             self.name = "Euro Truck Simulator 2"
             self.short_name = "ETS2"
-            self.theme_color = "#4CAF50"  # Green
-            self.accent_color = "#76d275"
+            self.theme_color = "#4CAF50"
+            self.accent_color = "#76D275"
         elif game_type == GameType.ATS:
             self.name = "American Truck Simulator"
             self.short_name = "ATS"
-            self.theme_color = "#2196F3"  # Blue
-            self.accent_color = "#64b5f6"
+            self.theme_color = "#2196F3"
+            self.accent_color = "#64B5F6"
         else:
             self.name = "Unknown Game"
             self.short_name = "???"
-            self.theme_color = "#9E9E9E"  # Gray
+            self.theme_color = "#9E9E9E"
             self.accent_color = "#BDBDBD"
 
 
 class UnitConverter:
     """単位変換ユーティリティ"""
 
-    @staticmethod
-    def convert_speed(value, from_unit, to_unit):
+    def __init__(self):
+        # 変換係数をキャッシュ
+        self._conversion_cache = {
+            ("m/s", "km/h"): 3.6,
+            ("m/s", "mph"): 2.23694,
+            ("km", "mi"): 0.621371,
+            ("mi", "km"): 1.60934,
+            ("m", "km"): 0.001,
+            ("m", "mi"): 0.000621371,
+            ("L", "gal"): 0.264172,
+            ("gal", "L"): 3.78541,
+            ("kg", "lbs"): 2.20462,
+            ("lbs", "kg"): 0.453592,
+            ("kg", "t"): 0.001,
+            ("t", "kg"): 1000,
+            ("lbs", "t"): 0.000453592,
+            ("t", "lbs"): 2204.62,
+        }
+
+    def convert_speed(self, value, from_unit, to_unit):
         """速度を変換"""
         if from_unit == to_unit:
             return value
-        if from_unit == "m/s":
-            if to_unit == "km/h":
-                return value * 3.6
-            elif to_unit == "mph":
-                return value * 2.23694
+
+        key = (from_unit, to_unit)
+        if key in self._conversion_cache:
+            return value * self._conversion_cache[key]
+
         return value
 
-    @staticmethod
-    def convert_distance(value, from_unit, to_unit):
+    def convert_distance(self, value, from_unit, to_unit):
         """距離を変換"""
         if from_unit == to_unit:
             return value
-        if from_unit == "m":
-            if to_unit == "km":
-                return value / 1000
-            elif to_unit == "mi":
-                return value * 0.000621371
-        elif from_unit == "km":
-            if to_unit == "mi":
-                return value * 0.621371
-            elif to_unit == "m":
-                return value * 1000
-        elif from_unit == "mi":
-            if to_unit == "km":
-                return value / 0.621371
-            elif to_unit == "m":
-                return value / 0.000621371
+
+        key = (from_unit, to_unit)
+        if key in self._conversion_cache:
+            return value * self._conversion_cache[key]
+
         return value
 
-    @staticmethod
-    def convert_fuel(value, from_unit, to_unit):
+    def convert_fuel(self, value, from_unit, to_unit):
         """燃料を変換"""
         if from_unit == to_unit:
             return value
-        if from_unit == "L":
-            if to_unit == "gal":
-                return value * 0.264172
-        elif from_unit == "gal":
-            if to_unit == "L":
-                return value / 0.264172
+
+        key = (from_unit, to_unit)
+        if key in self._conversion_cache:
+            return value * self._conversion_cache[key]
+
         return value
 
-    @staticmethod
-    def convert_weight(value, from_unit, to_unit):
+    def convert_weight(self, value, from_unit, to_unit):
         """重量を変換"""
         if from_unit == to_unit:
             return value
-        if from_unit == "kg":
-            if to_unit == "lbs":
-                return value * 2.20462
-            elif to_unit == "t":
-                return value / 1000
-        elif from_unit == "lbs":
-            if to_unit == "kg":
-                return value / 2.20462
-            elif to_unit == "t":
-                return value / 2204.62
-        elif from_unit == "t":
-            if to_unit == "kg":
-                return value * 1000
-            elif to_unit == "lbs":
-                return value * 2204.62
+
+        key = (from_unit, to_unit)
+        if key in self._conversion_cache:
+            return value * self._conversion_cache[key]
+
         return value
 
 
+@dataclass
+class TelemetryData:
+    """テレメトリーデータ保持クラス"""
+
+    speed: float = 0.0
+    rpm: float = 0.0
+    fuel: float = 0.0
+    fuel_capacity: float = 1
+    rest_stop: float = 0.0
+    on_jop: bool = False
+    route_distance: float = 0.0
+    planned_distance_km: float = 0.0
+    cargo_damage: float = 0.0
+    engine_enabled: bool = False
+
+    # 警告フラグ
+    fuel_warning: bool = False
+    air_pressure_warning: bool = False
+    oil_pressure_warning: bool = False
+    water_temp_warning: bool = False
+
+    # キャッシュされた計算値
+    fuel_percent: float = field(init=False)
+    rpm_zone: int = field(init=False)
+
+    def __post_init__(self):
+        self.fuel_percent = (
+            (self.fuel / self.fuel_capacity * 100) if self.fuel_capacity > 0 else 0
+        )
+        self.rpm_zone = self._calculate_rpm_zone()
+
+    def _calculate_rpm_zone(self) -> int:
+        # RPMゾーンの計算ロジック
+        return Constants.RPM_ZONE_NORMAL
+
+
 class TelemetryReader(QThread):
-    """テレメトリーデータを読み込むワーカースレッド"""
+    """最適化されたテレメトリーリーダー"""
 
     data_updated = Signal(dict)
     error_occurred = Signal(str)
@@ -425,9 +474,12 @@ class TelemetryReader(QThread):
         self.running = False
         self.initialized = False
         self.last_game_type = GameType.UNKNOWN
+        self.last_job_state = False
+        self.skip_counter = 0  # 更新スキップカウンター
+        self.last_critical_data = {}  # 重要データのキャッシュ
 
     def run(self):
-        """truck_telemetryからデータを継続的に読み込む"""
+        """最適化されたデータ読み込みループ"""
         self.running = True
 
         try:
@@ -457,9 +509,22 @@ class TelemetryReader(QThread):
                             self.game_detected.emit(current_game)
                             self.last_game_type = current_game
 
-                        # ゲームが実行中かチェック（sdkActiveフィールドで判断）
-                        if data.get("sdkActive", False):
-                            self.data_updated.emit(data)
+                        # ゲームが実行中かチェック
+                        sdk_active = data.get("sdkActive", False)
+                        if sdk_active:
+                            # 重要な変更があるかチェック
+                            if self._is_critical_change(data):
+                                self.data_updated.emit(data)
+                                self.skip_counter = 0
+                                self.last_critical_data = self._extract_critical_data(
+                                    data
+                                )
+                            else:
+                                # 3回に1回だけ通常更新を送信
+                                self.skip_counter += 1
+                                if self.skip_counter >= 3:
+                                    self.data_updated.emit(data)
+                                    self.skip_counter = 0
                         else:
                             self.error_occurred.emit(
                                 "ゲームが一時停止中またはメニュー画面です"
@@ -473,7 +538,7 @@ class TelemetryReader(QThread):
                     self.error_occurred.emit(f"データ取得エラー: {e}")
 
                 # 100ms間隔で更新
-                self.msleep(100)
+                self.msleep(Constants.TELEMETRY_UPDATE_INTERVAL_MS)
 
         except Exception as e:
             self.connection_status.emit(False)
@@ -481,18 +546,95 @@ class TelemetryReader(QThread):
                 f"接続エラー: {e}\nゲームが起動していることを確認してください。"
             )
 
+    def _is_critical_change(self, data: dict) -> bool:
+        """重要な変更を検出"""
+        # 警告状態の変更
+        for key in [
+            "fuelWarning",
+            "airPressureWarning",
+            "oilPressureWarning",
+            "waterTemperatureWarning",
+        ]:
+            if data.get(key) != self.last_critical_data.get(key):
+                return True
+
+        # ジョブ状態の変更
+        on_job = data.get("onJob", False)
+        if on_job != self.last_job_state:
+            self.last_job_state = on_job
+            return True
+
+        # エンジン状態の変更
+        if data.get("engineEnabled") != self.last_critical_data.get("engineEnabled"):
+            return True
+
+        return False
+
+    def _extract_critical_data(self, data: dict) -> dict:
+        """重要なデータを抽出"""
+        return {
+            "fuelWarning": data.get("fuelWarning", False),
+            "airPressureWarning": data.get("airPressureWarning", False),
+            "oilPressureWarning": data.get("oilPressureWarning", False),
+            "waterTemperatureWarning": data.get("waterTemperatureWarning", False),
+            "engineEnabled": data.get("engineEnabled", False),
+            "onJob": data.get("onJob", False),
+        }
+
     def stop(self):
         """スレッドを停止"""
         self.running = False
 
 
-# 置き換えに必要な追加インポート：
-# from PySide6.QtWidgets import QFrame, QGraphicsDropShadowEffect
-# 上の2つを既存の import ブロックに足してください。
+class StyleCache:
+    """スタイルシートのキャッシュ"""
+
+    def __init__(self):
+        self._cache = {}
+        self._init_styles()
+
+    def _init_styles(self):
+        """基本スタイルを事前生成"""
+        # プログレスバーのスタイル
+        self._cache["fuel_normal"] = self._create_bar_style(Constants.COLOR_GOOD)
+        self._cache["fuel_warning"] = self._create_bar_style(Constants.COLOR_WARNING)
+        self._cache["fuel_critical"] = self._create_bar_style(Constants.COLOR_DANGER)
+
+        # ラベルのスタイル
+        self._cache["speed_normal"] = (
+            f"QLabel {{ color: #ffffff; font-size:18px; font-weight:800; }}"
+        )
+        self._cache["speed_warning"] = (
+            f"QLabel {{ color: {Constants.COLOR_WARNING}; font-size:18px; font-weight:800; }}"
+        )
+        self._cache["speed_danger"] = (
+            f"QLabel {{ color: {Constants.COLOR_DANGER}; font-size:18px; font-weight:800; }}"
+        )
+
+    def _create_bar_style(self, color):
+        return f"""
+            QProgressBar {{
+                background-color: rgba(255,255,255,0.08);
+                border: 0px;
+                border-radius: 3px;
+                text-align: center;
+                height: 6px;
+            }}
+            QProgressBar::chunk {{
+                background-color: {color};
+                border-radius: 3px;
+            }}
+        """
+
+    def get(self, key):
+        return self._cache.get(key, "")
+
+    def set(self, key, value):
+        self._cache[key] = value
 
 
 class OverlayWindow(QWidget):
-    """薄いピル型・ガラス風のトップオーバーレイ（ETS2/ATS風）"""
+    """オーバーレイウィンドウ"""
 
     def __init__(self):
         super().__init__()
@@ -500,7 +642,9 @@ class OverlayWindow(QWidget):
         self.auto_hide = True
         self.game_config = None
         self.unit_converter = UnitConverter()
-        self._accent = "#76d275"  # デフォルト
+        self.style_cache = StyleCache()
+        self._last_data = {}  # 前回のデータをキャッシュ
+        self._accent = "#76d275"
         self._theme = "#4CAF50"
         self.init_ui()
 
@@ -515,41 +659,37 @@ class OverlayWindow(QWidget):
         self.setWindowTitle("Truck Sim Overlay")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setAttribute(
-            Qt.WA_NoSystemBackground, True
-        )  # ← 追加：透過での再描画を安定化
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
 
         screen = QApplication.primaryScreen().geometry()
         window_width = min(1600, int(screen.width() * 0.9))
-        # 高さを少し増やして余白を確保（もしくは外枠マージンで吸収）
         window_height = 78
         x_pos = (screen.width() - window_width) // 2
         y_pos = 12
         self.setGeometry(x_pos, y_pos, window_width, window_height)
 
-        # ルート（透過のトップレベル）
+        # ルート
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # ★ パディング用のコンテナ（シャドウのはみ出しを内側で吸収）
+        # パディング用のコンテナ
         padding = QWidget(self)
         padding_layout = QVBoxLayout(padding)
-        # blur=20 なら上下左右 14〜16px 程度あれば安全
-        padding_layout.setContentsMargins(16, 16, 16, 16)  # ← 重要
+        padding_layout.setContentsMargins(16, 16, 16, 16)
         padding_layout.setSpacing(0)
         root.addWidget(padding)
 
-        # ガラス風の本体（ここにだけシャドウを付ける）
+        # ガラス風の本体
         self.background = QWidget(padding)
         self.background.setObjectName("glass")
         self.background.setStyleSheet(self._glass_stylesheet("#4CAF50", "#76d275"))
         padding_layout.addWidget(self.background)
 
-        # シャドウは blur を少し下げ、offset を 0 に
+        # シャドウ
         glow = QGraphicsDropShadowEffect(self.background)
-        glow.setBlurRadius(20)  # 28 → 20
-        glow.setOffset(0, 0)  # 0,6 → 0,0（負の領域を作らない）
+        glow.setBlurRadius(20)
+        glow.setOffset(0, 0)
         glow.setColor(QColor(0, 0, 0, 140))
         self.background.setGraphicsEffect(glow)
 
@@ -557,8 +697,8 @@ class OverlayWindow(QWidget):
         h.setContentsMargins(18, 10, 18, 10)
         h.setSpacing(16)
 
-        # タイポ（小見出し）
-        title_css = """
+        # スタイル定義を事前作成
+        self.title_css = """
             QLabel {
                 color: rgba(255,255,255,0.55);
                 font-size: 10px;
@@ -566,36 +706,22 @@ class OverlayWindow(QWidget):
                 letter-spacing: .6px;
             }
         """
-        value_css = """
+        self.value_css = """
             QLabel {
                 color: #ffffff;
                 font-size: 18px;
                 font-weight: 800;
             }
         """
-        subvalue_css = """
+        self.subvalue_css = """
             QLabel {
                 color: rgba(255,255,255,0.85);
                 font-size: 12px;
                 font-weight: 600;
             }
         """
-        bar_css_tpl = """
-            QProgressBar {{
-                background-color: rgba(255,255,255,0.08);
-                border: 0px;
-                border-radius: 3px;
-                text-align: center;
-                height: 6px;
-                min-width: 120px;
-            }}
-            QProgressBar::chunk {{
-                background-color: {chunk};
-                border-radius: 3px;
-            }}
-        """
 
-        # 小さな“ピル”を作るヘルパ
+        # UIコンポーネントの作成
         def pill():
             w = QWidget()
             l = QVBoxLayout(w)
@@ -612,12 +738,12 @@ class OverlayWindow(QWidget):
             line.setFixedWidth(1)
             h.addWidget(line)
 
-        # ───── Game
+        # Game
         game_w, game_l = pill()
         game_title = QLabel("GAME")
-        game_title.setStyleSheet(title_css)
+        game_title.setStyleSheet(self.title_css)
         self.game_label = QLabel("---")
-        self.game_label.setStyleSheet(value_css)
+        self.game_label.setStyleSheet(self.value_css)
         self.game_label.setAlignment(Qt.AlignCenter)
         game_l.addWidget(game_title)
         game_l.addWidget(self.game_label)
@@ -625,12 +751,12 @@ class OverlayWindow(QWidget):
 
         add_divider()
 
-        # ───── Speed
+        # Speed
         speed_w, speed_l = pill()
         speed_title = QLabel("SPEED")
-        speed_title.setStyleSheet(title_css)
+        speed_title.setStyleSheet(self.title_css)
         self.speed_label = QLabel("--")
-        self.speed_label.setStyleSheet(value_css)
+        self.speed_label.setStyleSheet(self.value_css)
         self.speed_label.setAlignment(Qt.AlignLeft)
         speed_l.addWidget(speed_title)
         speed_l.addWidget(self.speed_label)
@@ -638,16 +764,16 @@ class OverlayWindow(QWidget):
 
         add_divider()
 
-        # ───── Fuel（％＋極細バー）
+        # Fuel
         fuel_w, fuel_l = pill()
         fuel_title = QLabel("FUEL")
-        fuel_title.setStyleSheet(title_css)
+        fuel_title.setStyleSheet(self.title_css)
         self.fuel_label = QLabel("--%")
-        self.fuel_label.setStyleSheet(value_css)
+        self.fuel_label.setStyleSheet(self.value_css)
         self.fuel_bar = QProgressBar()
         self.fuel_bar.setTextVisible(False)
         self.fuel_bar.setFixedHeight(6)
-        self.fuel_bar.setStyleSheet(bar_css_tpl.format(chunk="rgba(85,255,85,0.9)"))
+        self.fuel_bar.setStyleSheet(self.style_cache.get("fuel_normal"))
         fuel_l.addWidget(fuel_title)
         fuel_l.addWidget(self.fuel_label)
         fuel_l.addSpacing(6)
@@ -656,65 +782,59 @@ class OverlayWindow(QWidget):
 
         add_divider()
 
-        # ───── Rest（hh:mm）
+        # Rest
         rest_w, rest_l = pill()
         rest_title = QLabel("REST")
-        rest_title.setStyleSheet(title_css)
+        rest_title.setStyleSheet(self.title_css)
         self.fatigue_label = QLabel("--:--")
-        self.fatigue_label.setStyleSheet(value_css)
+        self.fatigue_label.setStyleSheet(self.value_css)
         rest_l.addWidget(rest_title)
         rest_l.addWidget(self.fatigue_label)
         h.addWidget(rest_w)
 
         add_divider()
 
-        # ───── Job（A → B）
+        # Job
         job_w, job_l = pill()
         job_title = QLabel("JOB")
-        job_title.setStyleSheet(title_css)
-
-        # 1行目（都市 + 会社）
+        job_title.setStyleSheet(self.title_css)
         self.delivery_label = QLabel("No delivery")
-        self.delivery_label.setStyleSheet(subvalue_css)
+        self.delivery_label.setStyleSheet(self.subvalue_css)
         self.delivery_label.setAlignment(Qt.AlignLeft)
-
-        # 2行目（貨物）
         self.cargo_label = QLabel("")
         self.cargo_label.setStyleSheet(
             "QLabel { color: rgba(255,255,255,0.7); font-size: 11px; }"
         )
         self.cargo_label.setAlignment(Qt.AlignLeft)
-
         job_l.addWidget(job_title)
         job_l.addWidget(self.delivery_label)
         job_l.addWidget(self.cargo_label)
         h.addWidget(job_w, 1)
+
         add_divider()
 
-        # ───── Distance
+        # Distance
         dist_w, dist_l = pill()
         dist_title = QLabel("REMAIN")
-        dist_title.setStyleSheet(title_css)
+        dist_title.setStyleSheet(self.title_css)
         self.distance_label = QLabel("--")
-        self.distance_label.setStyleSheet(value_css)
+        self.distance_label.setStyleSheet(self.value_css)
         dist_l.addWidget(dist_title)
         dist_l.addWidget(self.distance_label)
         h.addWidget(dist_w)
 
         add_divider()
 
-        # ───── Progress（％＋極細バー）
+        # Progress
         prog_w, prog_l = pill()
         prog_title = QLabel("PROGRESS")
-        prog_title.setStyleSheet(title_css)
+        prog_title.setStyleSheet(self.title_css)
         self.progress_label = QLabel("--%")
-        self.progress_label.setStyleSheet(value_css)
+        self.progress_label.setStyleSheet(self.value_css)
         self.progress_bar = QProgressBar()
         self.progress_bar.setTextVisible(False)
         self.progress_bar.setFixedHeight(6)
-        self.progress_bar.setStyleSheet(
-            bar_css_tpl.format(chunk="rgba(85,170,255,0.9)")
-        )
+        self.progress_bar.setStyleSheet(self.style_cache.get("fuel_normal"))
         prog_l.addWidget(prog_title)
         prog_l.addWidget(self.progress_label)
         prog_l.addSpacing(6)
@@ -724,7 +844,6 @@ class OverlayWindow(QWidget):
         self.update_theme()
 
     def _glass_stylesheet(self, theme, accent):
-        # 半透明＋僅かなグラデ＋発光枠（ETS2/ATSカラーに追従）
         return f"""
             QWidget#glass {{
                 background-color: rgba(20,20,20,165);
@@ -736,14 +855,13 @@ class OverlayWindow(QWidget):
         """
 
     def update_theme(self):
-        """ゲームに応じて微調整（枠色やバー色を更新）"""
+        """テーマ更新"""
         accent = self._accent
         theme = self._theme
-        # 外枠アクセント（内側の細線にうっすら反映）
         self.background.setStyleSheet(self._glass_stylesheet(theme, accent))
 
     def update_data(self, data: Dict[str, Any]):
-        """データを更新（色・値のロジックは既存と互換）"""
+        """最適化されたデータ更新"""
         try:
             if not self.game_config:
                 return
@@ -753,13 +871,14 @@ class OverlayWindow(QWidget):
             engine_enabled = data.get("engineEnabled", False)
             is_driving_screen = sdk_active and (not paused or engine_enabled)
 
+            # 自動非表示処理
             if self.auto_hide:
-                if is_driving_screen and not paused:
-                    if not self.isVisible():
+                should_show = is_driving_screen and not paused
+                if should_show != self.isVisible():
+                    if should_show:
                         self.show()
                         self.was_visible = True
-                else:
-                    if self.isVisible():
+                    else:
                         self.hide()
                         self.was_visible = False
 
@@ -767,158 +886,167 @@ class OverlayWindow(QWidget):
                 return
 
             units = self.game_config.unit_settings
+            changes = self._detect_changes(data)
 
-            # ── Game
-            self.game_label.setText(self.game_config.short_name)
+            # Game（通常は変更なし）
+            if "game" in changes:
+                self.game_label.setText(self.game_config.short_name)
 
-            # ── Speed
-            speed_mps = data.get("speed", 0)
-            speed = self.unit_converter.convert_speed(
-                speed_mps, "m/s", units.speed_unit
-            )
-            self.speed_label.setText(f"{speed:.0f} {units.speed_unit}")
-
-            # 速度の色分け（看板カラー風）
-            speed_limit = 90 if units.speed_unit == "km/h" else 55
-            if speed > speed_limit:
-                speed_css = "rgba(255,85,85,1.0)"  # 赤
-            elif speed > speed_limit * 0.9:
-                speed_css = "rgba(255,170,0,1.0)"  # 黄
-            else:
-                speed_css = "rgba(255,255,255,1.0)"  # 白
-            self.speed_label.setStyleSheet(
-                f"QLabel {{ color: {speed_css}; font-size:18px; font-weight:800; }}"
-            )
-
-            # ── Fuel
-            fuel = data.get("fuel", 0)
-            fuel_capacity = data.get("fuelCapacity", 1)
-            fuel_percent = (fuel / fuel_capacity * 100) if fuel_capacity > 0 else 0
-            self.fuel_label.setText(f"{fuel_percent:.0f}%")
-            self.fuel_bar.setValue(int(max(0, min(100, fuel_percent))))
-
-            if fuel_percent < 15:
-                fcol = "rgba(255,85,85,0.95)"
-            elif fuel_percent < 30:
-                fcol = "rgba(255,170,0,0.95)"
-            else:
-                fcol = "rgba(85,255,85,0.95)"
-            self.fuel_label.setStyleSheet(
-                f"QLabel {{ color: {fcol}; font-size:18px; font-weight:800; }}"
-            )
-            self.fuel_bar.setStyleSheet(
-                f"""
-                QProgressBar {{
-                    background-color: rgba(255,255,255,0.08);
-                    border: 0px; border-radius: 3px; height: 6px;
-                }}
-                QProgressBar::chunk {{
-                    background-color: {fcol};
-                    border-radius: 3px;
-                }}
-                """
-            )
-
-            # ── Rest (fatigue)
-            rest_stop = data.get("restStop", 0)
-            hours = rest_stop // 60
-            minutes = rest_stop % 60
-            self.fatigue_label.setText(f"{hours:02d}:{minutes:02d}")
-
-            if rest_stop < 60:
-                rcol = "rgba(255,85,85,1.0)"
-            elif rest_stop < 120:
-                rcol = "rgba(255,170,0,1.0)"
-            else:
-                rcol = "rgba(85,255,85,1.0)"
-            self.fatigue_label.setStyleSheet(
-                f"QLabel {{ color: {rcol}; font-size:18px; font-weight:800; }}"
-            )
-
-            # ── Job & Distance & Progress
-            on_job = data.get("onJob", False)
-            if on_job:
-                src_city = data.get("citySrc", "--")
-                dst_city = data.get("cityDst", "--")
-                src_comp = data.get("compSrc", "")
-                dst_comp = data.get("compDst", "")
-                cargo = data.get("cargo", "")
-
-                # 都市 + 会社
-                src_txt = f"{src_city} ({src_comp})" if src_comp else src_city
-                dst_txt = f"{dst_city} ({dst_comp})" if dst_comp else dst_city
-                self.delivery_label.setText(f"{src_txt} → {dst_txt}")
-
-                # 貨物
-                self.cargo_label.setText(f"Cargo: {cargo}" if cargo else "")
-
-                # remain distance
-                route_m = data.get("routeDistance", 0)
-                distance = self.unit_converter.convert_distance(
-                    route_m, "m", units.distance_unit
+            # Speed（頻繁に変更）
+            if "speed" in changes:
+                speed_mps = data.get("speed", 0)
+                speed = self.unit_converter.convert_speed(
+                    speed_mps, "m/s", units.speed_unit
                 )
-                self.distance_label.setText(f"{distance:.0f} {units.distance_unit}")
+                self.speed_label.setText(f"{speed:.0f} {units.speed_unit}")
 
-                # progress from planned
-                planned_km = data.get("plannedDistanceKm", 0)
-                planned = self.unit_converter.convert_distance(
-                    planned_km, "km", units.distance_unit
-                )
-                if planned > 0:
-                    traveled = max(0, planned - distance)
-                    progress_percent = min(100, (traveled / planned * 100))
-                    self.progress_label.setText(f"{progress_percent:.0f}%")
-                    self.progress_bar.setValue(int(progress_percent))
-
-                    if progress_percent > 75:
-                        pcol = "rgba(85,255,85,0.95)"
-                    elif progress_percent > 50:
-                        pcol = "rgba(85,170,255,0.95)"
-                    else:
-                        pcol = "rgba(255,255,255,0.9)"
-
-                    self.progress_label.setStyleSheet(
-                        f"QLabel {{ color: {pcol}; font-size:18px; font-weight:800; }}"
-                    )
-                    self.progress_bar.setStyleSheet(
-                        f"""
-                        QProgressBar {{
-                            background-color: rgba(255,255,255,0.08);
-                            border: 0px; border-radius: 3px; height: 6px;
-                        }}
-                        QProgressBar::chunk {{
-                            background-color: {pcol};
-                            border-radius: 3px;
-                        }}
-                        """
+                # 速度による色分け（キャッシュされたスタイル使用）
+                speed_limit = 90 if units.speed_unit == "km/h" else 55
+                if speed > speed_limit:
+                    self.speed_label.setStyleSheet(self.style_cache.get("speed_danger"))
+                elif speed > speed_limit * 0.9:
+                    self.speed_label.setStyleSheet(
+                        self.style_cache.get("speed_warning")
                     )
                 else:
+                    self.speed_label.setStyleSheet(self.style_cache.get("speed_normal"))
+
+            # Fuel
+            if "fuel" in changes:
+                fuel = data.get("fuel", 0)
+                fuel_capacity = data.get("fuelCapacity", 1)
+                fuel_percent = (fuel / fuel_capacity * 100) if fuel_capacity > 0 else 0
+                self.fuel_label.setText(f"{fuel_percent:.0f}%")
+                self.fuel_bar.setValue(int(max(0, min(100, fuel_percent))))
+
+                # 燃料レベルによるスタイル変更（キャッシュ使用）
+                if fuel_percent < 15:
+                    style_key = "fuel_critical"
+                elif fuel_percent < 30:
+                    style_key = "fuel_warning"
+                else:
+                    style_key = "fuel_normal"
+
+                current_style = self.fuel_bar.styleSheet()
+                new_style = self.style_cache.get(style_key)
+                if current_style != new_style:
+                    self.fuel_bar.setStyleSheet(new_style)
+                    self.fuel_label.setStyleSheet(
+                        f"QLabel {{ color: {Constants.COLOR_DANGER if fuel_percent < 15 else Constants.COLOR_WARNING if fuel_percent < 30 else '#ffffff'}; font-size:18px; font-weight:800; }}"
+                    )
+
+            # Rest
+            if "rest" in changes:
+                rest_stop = data.get("restStop", 0)
+                hours = rest_stop // 60
+                minutes = rest_stop % 60
+                self.fatigue_label.setText(f"{hours:02d}:{minutes:02d}")
+
+                if rest_stop < 60:
+                    rcol = Constants.COLOR_DANGER
+                elif rest_stop < 120:
+                    rcol = Constants.COLOR_WARNING
+                else:
+                    rcol = Constants.COLOR_GOOD
+                self.fatigue_label.setStyleSheet(
+                    f"QLabel {{ color: {rcol}; font-size:18px; font-weight:800; }}"
+                )
+
+            # Job & Distance & Progress
+            if "job" in changes:
+                on_job = data.get("onJob", False)
+                if on_job:
+                    # Job情報更新
+                    src_city = data.get("citySrc", "--")
+                    dst_city = data.get("cityDst", "--")
+                    src_comp = data.get("compSrc", "")
+                    dst_comp = data.get("compDst", "")
+                    cargo = data.get("cargo", "")
+
+                    src_txt = f"{src_city} ({src_comp})" if src_comp else src_city
+                    dst_txt = f"{dst_city} ({dst_comp})" if dst_comp else dst_city
+                    self.delivery_label.setText(f"{src_txt} → {dst_txt}")
+                    self.cargo_label.setText(f"Cargo: {cargo}" if cargo else "")
+
+                    # Distance
+                    route_m = data.get("routeDistance", 0)
+                    distance = self.unit_converter.convert_distance(
+                        route_m, "m", units.distance_unit
+                    )
+                    self.distance_label.setText(f"{distance:.0f} {units.distance_unit}")
+
+                    # Progress
+                    planned_km = data.get("plannedDistanceKm", 0)
+                    planned = self.unit_converter.convert_distance(
+                        planned_km, "km", units.distance_unit
+                    )
+                    if planned > 0:
+                        traveled = max(0, planned - distance)
+                        progress_percent = min(100, (traveled / planned * 100))
+                        self.progress_label.setText(f"{progress_percent:.0f}%")
+                        self.progress_bar.setValue(int(progress_percent))
+                else:
+                    self.delivery_label.setText("No delivery")
+                    self.cargo_label.setText("")
+                    self.distance_label.setText("--")
                     self.progress_label.setText("--%")
                     self.progress_bar.setValue(0)
-            else:
-                self.delivery_label.setText("No delivery")
-                self.cargo_label.setText("")
-                self.distance_label.setText("--")
-                self.progress_label.setText("--%")
-                self.progress_bar.setValue(0)
+
+            self._last_data = data.copy()
 
         except Exception as e:
             print(f"オーバーレイ更新エラー: {e}")
 
+    def _detect_changes(self, data: dict) -> Set[str]:
+        """変更検出（最適化版）"""
+        changes = set()
+
+        # ゲーム検出（通常は変更なし）
+        if data.get("game") != self._last_data.get("game"):
+            changes.add("game")
+
+        # 速度（閾値以上の変更のみ）
+        old_speed = self._last_data.get("speed", 0)
+        new_speed = data.get("speed", 0)
+        if abs(new_speed - old_speed) > 0.5:  # 0.5 m/s = 1.8 km/h
+            changes.add("speed")
+
+        # 燃料（閾値以上の変更のみ）
+        old_fuel = self._last_data.get("fuel", 0)
+        new_fuel = data.get("fuel", 0)
+        if abs(new_fuel - old_fuel) > 0.5:  # 0.5L
+            changes.add("fuel")
+
+        # 休憩時間（1分単位の変更）
+        old_rest = self._last_data.get("restStop", 0)
+        new_rest = data.get("restStop", 0)
+        if old_rest != new_rest:
+            changes.add("rest")
+
+        # ジョブ関連（状態変更時のみ）
+        if data.get("onJob") != self._last_data.get("onJob") or data.get(
+            "routeDistance"
+        ) != self._last_data.get("routeDistance"):
+            changes.add("job")
+
+        return changes
+
 
 class TelemetryDashboard(QMainWindow):
-    """ETS2/ATSテレメトリーダッシュボード"""
+    """テレメトリーダッシュボード"""
 
     def __init__(self):
         super().__init__()
         self.settings = Settings()
         self.telemetry_reader: Optional[TelemetryReader] = None
         self.current_data: Dict[str, Any] = {}
+        self._last_data: Dict[str, Any] = {}  # 前回データのキャッシュ
         self.is_connected = False
         self.overlay_window: Optional[OverlayWindow] = None
         self.current_game_type = GameType.UNKNOWN
         self.game_config = None
         self.unit_converter = UnitConverter()
+        self.style_cache = StyleCache()  # スタイルキャッシュ
         self.init_ui()
 
     def init_ui(self):
@@ -950,7 +1078,7 @@ class TelemetryDashboard(QMainWindow):
         self.connect_btn = QPushButton("ゲームに接続")
         self.connect_btn.clicked.connect(self.toggle_connection)
 
-        # オーバーレイボタンを追加
+        # オーバーレイボタン
         self.overlay_btn = QPushButton("オーバーレイ表示")
         self.overlay_btn.clicked.connect(self.toggle_overlay)
         self.overlay_btn.setEnabled(False)
@@ -1084,7 +1212,7 @@ class TelemetryDashboard(QMainWindow):
         self.statusBar().setStyleSheet("background-color: #444; color: #e0e0e0;")
 
     def update_theme(self):
-        """テーマを更新"""
+        """テーマを更新（キャッシュ使用）"""
         theme_color = "#4CAF50" if self.game_config else "#9E9E9E"
         accent_color = "#76d275" if self.game_config else "#BDBDBD"
 
@@ -1092,8 +1220,15 @@ class TelemetryDashboard(QMainWindow):
             theme_color = self.game_config.theme_color
             accent_color = self.game_config.accent_color
 
-        self.setStyleSheet(
-            f"""
+        # スタイルシートをキャッシュから取得または生成
+        cache_key = f"main_theme_{theme_color}"
+        if not hasattr(self, "_theme_cache"):
+            self._theme_cache = {}
+
+        if cache_key not in self._theme_cache:
+            self._theme_cache[
+                cache_key
+            ] = f"""
             QMainWindow {{
                 background-color: #2b2b2b;
             }}
@@ -1159,83 +1294,9 @@ class TelemetryDashboard(QMainWindow):
             QMenu::item:selected {{
                 background-color: #555;
             }}
-            QCheckBox {{
-                color: #e0e0e0;
-            }}
-            QComboBox {{
-                background-color: #444;
-                color: #e0e0e0;
-                border: 1px solid #555;
-                padding: 5px;
-                min-width: 100px;
-            }}
-            QComboBox::drop-down {{
-                border: none;
-            }}
-            QComboBox::down-arrow {{
-                image: none;
-                border-left: 5px solid transparent;
-                border-right: 5px solid transparent;
-                border-top: 5px solid #e0e0e0;
-                margin-right: 5px;
-            }}
-            QTabWidget::pane {{
-                border: 1px solid #555;
-                background-color: #2b2b2b;
-            }}
-            QTabBar::tab {{
-                background-color: #444;
-                color: #e0e0e0;
-                padding: 8px 16px;
-                margin-right: 2px;
-            }}
-            QTabBar::tab:selected {{
-                background-color: #555;
-            }}
-            .warning {{ color: #ff9800; }}
-            .danger {{ color: #f44336; }}
-            .success {{ color: #4CAF50; }}
-        """
-        )
+            """
 
-    def on_game_detected(self, game_type: GameType):
-        """ゲームが検出された時の処理"""
-        self.current_game_type = game_type
-
-        # ゲームに応じた設定を取得
-        if game_type == GameType.ETS2:
-            unit_settings = self.settings.ets2_units
-        elif game_type == GameType.ATS:
-            unit_settings = self.settings.ats_units
-        else:
-            unit_settings = UnitSettings()
-
-        self.game_config = GameConfig(game_type, unit_settings)
-        self.game_indicator.setText(f"ゲーム: {self.game_config.short_name}")
-
-        # ゲームタイプに応じて色を変更
-        if game_type == GameType.ETS2:
-            self.game_indicator.setStyleSheet(
-                "font-size: 14px; font-weight: bold; color: #4CAF50;"
-            )
-        elif game_type == GameType.ATS:
-            self.game_indicator.setStyleSheet(
-                "font-size: 14px; font-weight: bold; color: #2196F3;"
-            )
-        else:
-            self.game_indicator.setStyleSheet(
-                "font-size: 14px; font-weight: bold; color: #9E9E9E;"
-            )
-
-        # テーマを更新
-        self.update_theme()
-
-        # オーバーレイウィンドウのゲーム設定を更新
-        if self.overlay_window:
-            self.overlay_window.set_game_config(self.game_config)
-
-        # ステータスバーに表示
-        self.statusBar().showMessage(f"{self.game_config.name} を検出しました")
+        self.setStyleSheet(self._theme_cache[cache_key])
 
     def create_menu_bar(self):
         """メニューバーを作成"""
@@ -1311,6 +1372,45 @@ class TelemetryDashboard(QMainWindow):
 
             self.statusBar().showMessage("設定を保存しました")
 
+    def on_game_detected(self, game_type: GameType):
+        """ゲームが検出された時の処理"""
+        self.current_game_type = game_type
+
+        # ゲームに応じた設定を取得
+        if game_type == GameType.ETS2:
+            unit_settings = self.settings.ets2_units
+        elif game_type == GameType.ATS:
+            unit_settings = self.settings.ats_units
+        else:
+            unit_settings = UnitSettings()
+
+        self.game_config = GameConfig(game_type, unit_settings)
+        self.game_indicator.setText(f"ゲーム: {self.game_config.short_name}")
+
+        # ゲームタイプに応じて色を変更
+        if game_type == GameType.ETS2:
+            self.game_indicator.setStyleSheet(
+                "font-size: 14px; font-weight: bold; color: #4CAF50;"
+            )
+        elif game_type == GameType.ATS:
+            self.game_indicator.setStyleSheet(
+                "font-size: 14px; font-weight: bold; color: #2196F3;"
+            )
+        else:
+            self.game_indicator.setStyleSheet(
+                "font-size: 14px; font-weight: bold; color: #9E9E9E;"
+            )
+
+        # テーマを更新
+        self.update_theme()
+
+        # オーバーレイウィンドウのゲーム設定を更新
+        if self.overlay_window:
+            self.overlay_window.set_game_config(self.game_config)
+
+        # ステータスバーに表示
+        self.statusBar().showMessage(f"{self.game_config.name} を検出しました")
+
     def toggle_overlay(self):
         """オーバーレイウィンドウの表示/非表示を切り替え"""
         if self.overlay_window is None:
@@ -1354,14 +1454,18 @@ class TelemetryDashboard(QMainWindow):
         QMessageBox.about(
             self,
             "Truck Simulator Telemetry Dashboard",
-            "Truck Simulator Telemetry Dashboard v2.0\n\n"
+            "Truck Simulator Telemetry Dashboard v2.1 (最適化版)\n\n"
             "Euro Truck Simulator 2 および\n"
             "American Truck Simulator の\n"
             "テレメトリーデータをリアルタイムで表示する\n"
-            "ダッシュボードアプリケーション\n\n"
+            "高性能ダッシュボードアプリケーション\n\n"
             "対応ゲーム:\n"
             "• Euro Truck Simulator 2\n"
             "• American Truck Simulator\n\n"
+            "最適化機能:\n"
+            "• 差分更新によるCPU使用率削減\n"
+            "• スタイルキャッシング\n"
+            "• 効率的な単位変換\n\n"
             "© 2024",
         )
 
@@ -1437,7 +1541,7 @@ class TelemetryDashboard(QMainWindow):
             )
 
     def update_display(self, data: Dict[str, Any]):
-        """表示を更新"""
+        """最適化された表示更新"""
         self.current_data = data
 
         if not self.game_config:
@@ -1454,256 +1558,371 @@ class TelemetryDashboard(QMainWindow):
 
         try:
             units = self.game_config.unit_settings
+            changes = self._detect_changes(data)
 
-            # 車両情報
-            truck_brand = data.get("truckBrand", "--")
-            truck_name = data.get("truckName", "--")
-            truck_full = f"{truck_brand} {truck_name}" if truck_brand != "--" else "--"
-            self.truck_label.setText(f"トラック: {truck_full}")
+            # 変更があった項目のみ更新
+            if "vehicle" in changes:
+                self._update_vehicle_info(data, units)
 
-            # 速度
-            speed_mps = data.get("speed", 0)
-            speed = self.unit_converter.convert_speed(
-                speed_mps, "m/s", units.speed_unit
-            )
-            self.speed_label.setText(f"速度: {speed:.1f} {units.speed_unit}")
+            if "fuel" in changes:
+                self._update_fuel_info(data, units)
 
-            # ギア
-            gear = data.get("gear", 0)
-            gear_text = "N" if gear == 0 else f"{gear}" if gear > 0 else f"R{abs(gear)}"
-            self.gear_label.setText(f"ギア: {gear_text}")
+            if "rest" in changes:
+                self._update_rest_info(data)
 
-            # エンジン回転数
-            rpm = data.get("engineRpm", 0)
-            max_rpm = data.get("engineRpmMax", 2000)
-            rpm_percent = (rpm / max_rpm * 100) if max_rpm > 0 else 0
-            rpm_color = (
-                "#4CAF50"
-                if rpm_percent < 80
-                else "#ff9800" if rpm_percent < 90 else "#f44336"
-            )
-            self.engine_rpm_label.setText(f"エンジン回転数: {rpm:.0f} RPM")
-            self.engine_rpm_label.setStyleSheet(f"color: {rpm_color};")
+            if "job" in changes:
+                self._update_job_info(data, units)
 
-            # 燃料情報
-            fuel = data.get("fuel", 0)
-            fuel_capacity = data.get("fuelCapacity", 1)
-            fuel_converted = self.unit_converter.convert_fuel(
-                fuel, "L", units.fuel_unit
-            )
-            fuel_capacity_converted = self.unit_converter.convert_fuel(
-                fuel_capacity, "L", units.fuel_unit
-            )
-            fuel_percent = (fuel / fuel_capacity * 100) if fuel_capacity > 0 else 0
-            fuel_range = data.get("fuelRange", 0)
-            fuel_range_converted = self.unit_converter.convert_distance(
-                fuel_range, "km", units.distance_unit
-            )
+            if "status" in changes:
+                self._update_status_info(data)
 
-            self.fuel_label.setText(
-                f"燃料: {fuel_converted:.1f} {units.fuel_unit} / {fuel_capacity_converted:.0f} {units.fuel_unit}"
-            )
-            self.fuel_range_label.setText(
-                f"航続距離: {fuel_range_converted:.0f} {units.distance_unit}"
-            )
+            if "warnings" in changes:
+                self._update_warnings(data)
 
-            self.fuel_progress.setValue(int(fuel_percent))
-            self.fuel_progress.setFormat(f"{fuel_percent:.1f}%")
-
-            # 燃料レベルに応じて色を変更
-            if fuel_percent < 15:
-                self.fuel_progress.setStyleSheet(
-                    "QProgressBar::chunk { background-color: #f44336; }"
-                )
-            elif fuel_percent < 30:
-                self.fuel_progress.setStyleSheet(
-                    "QProgressBar::chunk { background-color: #ff9800; }"
-                )
-            else:
-                self.fuel_progress.setStyleSheet(
-                    f"QProgressBar::chunk {{ background-color: {self.game_config.theme_color}; }}"
-                )
-
-            # 休憩情報
-            rest_stop = data.get("restStop", 0)
-            max_drive_time = 660  # 11時間（分）
-            rest_percent = min(100, (rest_stop / max_drive_time * 100))
-            hours = rest_stop // 60
-            minutes = rest_stop % 60
-            self.rest_label.setText(f"次の休憩まで: {hours}時間{minutes}分")
-            self.rest_progress.setValue(int(rest_percent))
-            self.rest_progress.setFormat(f"{rest_percent:.1f}%")
-
-            # 配送情報
-            cargo = data.get("cargo", "--")
-            cargo_mass = data.get("cargoMass", 0)
-            cargo_mass_converted = self.unit_converter.convert_weight(
-                cargo_mass, "kg", units.weight_unit
-            )
-
-            self.cargo_label.setText(f"積荷: {cargo}")
-            self.cargo_mass_label.setText(
-                f"積荷重量: {cargo_mass_converted:.0f} {units.weight_unit}"
-            )
-
-            source_company = data.get("compSrc", "--")
-            source_city = data.get("citySrc", "--")
-            source = (
-                f"{source_company} ({source_city})" if source_company != "--" else "--"
-            )
-            self.source_label.setText(f"配送元: {source}")
-
-            dest_company = data.get("compDst", "--")
-            dest_city = data.get("cityDst", "--")
-            destination = (
-                f"{dest_company} ({dest_city})" if dest_company != "--" else "--"
-            )
-            self.destination_label.setText(f"配送先: {destination}")
-
-            income = data.get("jobIncome", 0)
-            if income > 0:
-                self.income_label.setText(f"報酬: {units.currency_symbol}{income:,}")
-            else:
-                self.income_label.setText("報酬: --")
-
-            # 進行状況
-            on_job = data.get("onJob", False)
-            if on_job:
-                route_distance = data.get("routeDistance", 0)
-                route_distance_converted = self.unit_converter.convert_distance(
-                    route_distance, "m", units.distance_unit
-                )
-                planned_distance_km = data.get("plannedDistanceKm", 0)
-                planned_distance_converted = self.unit_converter.convert_distance(
-                    planned_distance_km, "km", units.distance_unit
-                )
-
-                if planned_distance_converted > 0:
-                    traveled = max(
-                        0, planned_distance_converted - route_distance_converted
-                    )
-                    progress_percent = min(
-                        100, (traveled / planned_distance_converted * 100)
-                    )
-                    self.distance_label.setText(
-                        f"配送距離: {traveled:.1f} / {planned_distance_converted:.0f} {units.distance_unit}"
-                    )
-                    self.progress_bar.setValue(int(progress_percent))
-                    self.progress_bar.setFormat(f"{progress_percent:.1f}%")
-
-                    # ETA計算
-                    if speed > 10 and route_distance_converted > 0:
-                        eta_hours = route_distance_converted / speed
-                        eta_h = int(eta_hours)
-                        eta_m = int((eta_hours - eta_h) * 60)
-                        self.eta_label.setText(f"到着予定: {eta_h}時間{eta_m}分")
-                    else:
-                        self.eta_label.setText("到着予定: 計算中...")
-                else:
-                    self.distance_label.setText("配送距離: --")
-                    self.progress_bar.setValue(0)
-                    self.eta_label.setText("到着予定: --")
-            else:
-                self.distance_label.setText("配送距離: 配送なし")
-                self.progress_bar.setValue(0)
-                self.progress_bar.setFormat("配送なし")
-                self.eta_label.setText("到着予定: --")
-
-            # 貨物ダメージ
-            damage = data.get("cargoDamage", 0) * 100
-            self.damage_label.setText(f"貨物ダメージ: {damage:.1f}%")
-            if damage > 5:
-                self.damage_label.setStyleSheet("color: #f44336;")
-            elif damage > 2:
-                self.damage_label.setStyleSheet("color: #ff9800;")
-            else:
-                self.damage_label.setStyleSheet("color: #4CAF50;")
-
-            # ステータス
-            engine_enabled = data.get("engineEnabled", False)
-            self.engine_label.setText(
-                f"エンジン: {'始動' if engine_enabled else '停止'}"
-            )
-            self.engine_label.setStyleSheet(
-                f"color: {'{self.game_config.theme_color}' if engine_enabled else '#e0e0e0'};"
-            )
-
-            electric_enabled = data.get("electricEnabled", False)
-            self.electric_label.setText(f"電源: {'ON' if electric_enabled else 'OFF'}")
-            self.electric_label.setStyleSheet(
-                f"color: {'{self.game_config.theme_color}' if electric_enabled else '#e0e0e0'};"
-            )
-
-            park_brake = data.get("parkBrake", False)
-            self.parking_brake_label.setText(
-                f"パーキングブレーキ: {'ON' if park_brake else 'OFF'}"
-            )
-            self.parking_brake_label.setStyleSheet(
-                f"color: {'#ff9800' if park_brake else '#e0e0e0'};"
-            )
-
-            cruise_control = data.get("cruiseControl", False)
-            self.cruise_control_label.setText(
-                f"クルーズコントロール: {'ON' if cruise_control else 'OFF'}"
-            )
-            self.cruise_control_label.setStyleSheet(
-                f"color: {'{self.game_config.theme_color}' if cruise_control else '#e0e0e0'};"
-            )
-
-            # ライト状態
-            lights = []
-            if data.get("lightsParking", False):
-                lights.append("P")
-            if data.get("lightsBeamLow", False):
-                lights.append("Low")
-            if data.get("lightsBeamHigh", False):
-                lights.append("High")
-            if data.get("lightsHazards", False):
-                lights.append("ハザード")
-
-            lights_text = ", ".join(lights) if lights else "OFF"
-            self.lights_label.setText(f"ライト: {lights_text}")
-
-            wipers = data.get("wipers", False)
-            self.wipers_label.setText(f"ワイパー: {'ON' if wipers else 'OFF'}")
-
-            # 警告
-            fuel_warning = data.get("fuelWarning", False)
-            self.fuel_warning_label.setText(
-                f"燃料警告: {'⚠ 警告' if fuel_warning else 'OK'}"
-            )
-            self.fuel_warning_label.setStyleSheet(
-                f"color: {'#f44336' if fuel_warning else '#4CAF50'};"
-            )
-
-            air_pressure_warning = data.get("airPressureWarning", False)
-            self.air_pressure_warning_label.setText(
-                f"エア圧警告: {'⚠ 警告' if air_pressure_warning else 'OK'}"
-            )
-            self.air_pressure_warning_label.setStyleSheet(
-                f"color: {'#f44336' if air_pressure_warning else '#4CAF50'};"
-            )
-
-            oil_pressure_warning = data.get("oilPressureWarning", False)
-            self.oil_pressure_warning_label.setText(
-                f"油圧警告: {'⚠ 警告' if oil_pressure_warning else 'OK'}"
-            )
-            self.oil_pressure_warning_label.setStyleSheet(
-                f"color: {'#f44336' if oil_pressure_warning else '#4CAF50'};"
-            )
-
-            water_temp_warning = data.get("waterTemperatureWarning", False)
-            self.water_temp_warning_label.setText(
-                f"水温警告: {'⚠ 警告' if water_temp_warning else 'OK'}"
-            )
-            self.water_temp_warning_label.setStyleSheet(
-                f"color: {'#f44336' if water_temp_warning else '#4CAF50'};"
-            )
-
+            self._last_data = data.copy()
             self.statusBar().showMessage("データ受信中...")
 
         except Exception as e:
             self.handle_error(f"表示更新エラー: {e}")
+
+    def _detect_changes(self, data: dict) -> Set[str]:
+        """変更を検出"""
+        changes = set()
+
+        # 車両情報の変更
+        if (
+            abs(data.get("speed", 0) - self._last_data.get("speed", 0))
+            > Constants.SPEED_UPDATE_THRESHOLD
+            or data.get("gear") != self._last_data.get("gear")
+            or abs(data.get("engineRpm", 0) - self._last_data.get("engineRpm", 0))
+            > Constants.RPM_UPDATE_THRESHOLD
+        ):
+            changes.add("vehicle")
+
+        # 燃料の変更
+        if (
+            abs(data.get("fuel", 0) - self._last_data.get("fuel", 0))
+            > Constants.FUEL_UPDATE_THRESHOLD
+        ):
+            changes.add("fuel")
+
+        # 休憩時間の変更
+        if data.get("restStop") != self._last_data.get("restStop"):
+            changes.add("rest")
+
+        # ジョブ情報の変更
+        if data.get("onJob") != self._last_data.get("onJob") or data.get(
+            "routeDistance"
+        ) != self._last_data.get("routeDistance"):
+            changes.add("job")
+
+        # ステータスの変更
+        status_keys = [
+            "engineEnabled",
+            "electricEnabled",
+            "parkBrake",
+            "cruiseControl",
+            "lightsParking",
+            "wipers",
+        ]
+        if any(data.get(key) != self._last_data.get(key) for key in status_keys):
+            changes.add("status")
+
+        # 警告の変更
+        warning_keys = [
+            "fuelWarning",
+            "airPressureWarning",
+            "oilPressureWarning",
+            "waterTemperatureWarning",
+        ]
+        if any(data.get(key) != self._last_data.get(key) for key in warning_keys):
+            changes.add("warnings")
+
+        return changes
+
+    def _update_vehicle_info(self, data, units):
+        """車両情報を更新"""
+        # トラック情報（変更頻度低）
+        truck_brand = data.get("truckBrand", "--")
+        truck_name = data.get("truckName", "--")
+        truck_full = f"{truck_brand} {truck_name}" if truck_brand != "--" else "--"
+        if self.truck_label.text() != f"トラック: {truck_full}":
+            self.truck_label.setText(f"トラック: {truck_full}")
+
+        # 速度
+        speed_mps = data.get("speed", 0)
+        speed = self.unit_converter.convert_speed(speed_mps, "m/s", units.speed_unit)
+        self.speed_label.setText(f"速度: {speed:.1f} {units.speed_unit}")
+
+        # ギア
+        gear = data.get("gear", 0)
+        gear_text = "N" if gear == 0 else f"{gear}" if gear > 0 else f"R{abs(gear)}"
+        self.gear_label.setText(f"ギア: {gear_text}")
+
+        # エンジン回転数
+        rpm = data.get("engineRpm", 0)
+        max_rpm = data.get("engineRpmMax", 2000)
+        rpm_percent = (rpm / max_rpm * 100) if max_rpm > 0 else 0
+
+        # RPMゾーンが変わった時のみスタイル更新
+        old_zone = self._get_rpm_zone(
+            self._last_data.get("engineRpm", 0),
+            self._last_data.get("engineRpmMax", 2000),
+        )
+        new_zone = self._get_rpm_zone(rpm, max_rpm)
+
+        self.engine_rpm_label.setText(f"エンジン回転数: {rpm:.0f} RPM")
+        if old_zone != new_zone:
+            rpm_color = (
+                Constants.COLOR_GOOD
+                if new_zone == 0
+                else (
+                    Constants.COLOR_WARNING if new_zone == 1 else Constants.COLOR_DANGER
+                )
+            )
+            self.engine_rpm_label.setStyleSheet(f"color: {rpm_color};")
+
+    def _get_rpm_zone(self, rpm, max_rpm):
+        """RPMゾーンを取得"""
+        rpm_percent = (rpm / max_rpm * 100) if max_rpm > 0 else 0
+        if rpm_percent < 80:
+            return Constants.RPM_ZONE_NORMAL
+        elif rpm_percent < 90:
+            return Constants.RPM_ZONE_WARNING
+        else:
+            return Constants.RPM_ZONE_DANGER
+
+    def _update_fuel_info(self, data, units):
+        """燃料情報を更新"""
+        fuel = data.get("fuel", 0)
+        fuel_capacity = data.get("fuelCapacity", 1)
+        fuel_converted = self.unit_converter.convert_fuel(fuel, "L", units.fuel_unit)
+        fuel_capacity_converted = self.unit_converter.convert_fuel(
+            fuel_capacity, "L", units.fuel_unit
+        )
+        fuel_percent = (fuel / fuel_capacity * 100) if fuel_capacity > 0 else 0
+        fuel_range = data.get("fuelRange", 0)
+        fuel_range_converted = self.unit_converter.convert_distance(
+            fuel_range, "km", units.distance_unit
+        )
+
+        self.fuel_label.setText(
+            f"燃料: {fuel_converted:.1f} {units.fuel_unit} / {fuel_capacity_converted:.0f} {units.fuel_unit}"
+        )
+        self.fuel_range_label.setText(
+            f"航続距離: {fuel_range_converted:.0f} {units.distance_unit}"
+        )
+        self.fuel_progress.setValue(int(fuel_percent))
+        self.fuel_progress.setFormat(f"{fuel_percent:.1f}%")
+
+        # 燃料レベルゾーンが変わった時のみスタイル更新
+        old_fuel_zone = self._get_fuel_zone(
+            self._last_data.get("fuel", 0), self._last_data.get("fuelCapacity", 1)
+        )
+        new_fuel_zone = self._get_fuel_zone(fuel, fuel_capacity)
+
+        if old_fuel_zone != new_fuel_zone:
+            if fuel_percent < 15:
+                style = f"QProgressBar::chunk {{ background-color: {Constants.COLOR_DANGER}; }}"
+            elif fuel_percent < 30:
+                style = f"QProgressBar::chunk {{ background-color: {Constants.COLOR_WARNING}; }}"
+            else:
+                style = f"QProgressBar::chunk {{ background-color: {self.game_config.theme_color}; }}"
+            self.fuel_progress.setStyleSheet(style)
+
+    def _get_fuel_zone(self, fuel, fuel_capacity):
+        """燃料ゾーンを取得"""
+        fuel_percent = (fuel / fuel_capacity * 100) if fuel_capacity > 0 else 0
+        if fuel_percent < 15:
+            return 2  # Critical
+        elif fuel_percent < 30:
+            return 1  # Warning
+        else:
+            return 0  # Normal
+
+    def _update_rest_info(self, data):
+        """休憩情報を更新"""
+        rest_stop = data.get("restStop", 0)
+        max_drive_time = 660  # 11時間（分）
+        rest_percent = min(100, (rest_stop / max_drive_time * 100))
+        hours = rest_stop // 60
+        minutes = rest_stop % 60
+        self.rest_label.setText(f"次の休憩まで: {hours}時間{minutes}分")
+        self.rest_progress.setValue(int(rest_percent))
+        self.rest_progress.setFormat(f"{rest_percent:.1f}%")
+
+    def _update_job_info(self, data, units):
+        """ジョブ情報を更新"""
+        # 配送情報
+        cargo = data.get("cargo", "--")
+        cargo_mass = data.get("cargoMass", 0)
+        cargo_mass_converted = self.unit_converter.convert_weight(
+            cargo_mass, "kg", units.weight_unit
+        )
+
+        self.cargo_label.setText(f"積荷: {cargo}")
+        self.cargo_mass_label.setText(
+            f"積荷重量: {cargo_mass_converted:.0f} {units.weight_unit}"
+        )
+
+        source_company = data.get("compSrc", "--")
+        source_city = data.get("citySrc", "--")
+        source = f"{source_company} ({source_city})" if source_company != "--" else "--"
+        self.source_label.setText(f"配送元: {source}")
+
+        dest_company = data.get("compDst", "--")
+        dest_city = data.get("cityDst", "--")
+        destination = f"{dest_company} ({dest_city})" if dest_company != "--" else "--"
+        self.destination_label.setText(f"配送先: {destination}")
+
+        income = data.get("jobIncome", 0)
+        if income > 0:
+            self.income_label.setText(f"報酬: {units.currency_symbol}{income:,}")
+        else:
+            self.income_label.setText("報酬: --")
+
+        # 進行状況
+        on_job = data.get("onJob", False)
+        if on_job:
+            route_distance = data.get("routeDistance", 0)
+            route_distance_converted = self.unit_converter.convert_distance(
+                route_distance, "m", units.distance_unit
+            )
+            planned_distance_km = data.get("plannedDistanceKm", 0)
+            planned_distance_converted = self.unit_converter.convert_distance(
+                planned_distance_km, "km", units.distance_unit
+            )
+
+            if planned_distance_converted > 0:
+                traveled = max(0, planned_distance_converted - route_distance_converted)
+                progress_percent = min(
+                    100, (traveled / planned_distance_converted * 100)
+                )
+                self.distance_label.setText(
+                    f"配送距離: {traveled:.1f} / {planned_distance_converted:.0f} {units.distance_unit}"
+                )
+                self.progress_bar.setValue(int(progress_percent))
+                self.progress_bar.setFormat(f"{progress_percent:.1f}%")
+
+                # ETA計算
+                speed_mps = data.get("speed", 0)
+                speed = self.unit_converter.convert_speed(
+                    speed_mps, "m/s", units.speed_unit
+                )
+                if speed > 10 and route_distance_converted > 0:
+                    eta_hours = route_distance_converted / speed
+                    eta_h = int(eta_hours)
+                    eta_m = int((eta_hours - eta_h) * 60)
+                    self.eta_label.setText(f"到着予定: {eta_h}時間{eta_m}分")
+                else:
+                    self.eta_label.setText("到着予定: 計算中...")
+            else:
+                self.distance_label.setText("配送距離: --")
+                self.progress_bar.setValue(0)
+                self.eta_label.setText("到着予定: --")
+        else:
+            self.distance_label.setText("配送距離: 配送なし")
+            self.progress_bar.setValue(0)
+            self.progress_bar.setFormat("配送なし")
+            self.eta_label.setText("到着予定: --")
+
+        # 貨物ダメージ
+        damage = data.get("cargoDamage", 0) * 100
+        self.damage_label.setText(f"貨物ダメージ: {damage:.1f}%")
+
+        # ダメージゾーンが変わった時のみスタイル更新
+        old_damage = self._last_data.get("cargoDamage", 0) * 100
+        old_zone = 2 if old_damage > 5 else 1 if old_damage > 2 else 0
+        new_zone = 2 if damage > 5 else 1 if damage > 2 else 0
+
+        if old_zone != new_zone:
+            if damage > 5:
+                self.damage_label.setStyleSheet(f"color: {Constants.COLOR_DANGER};")
+            elif damage > 2:
+                self.damage_label.setStyleSheet(f"color: {Constants.COLOR_WARNING};")
+            else:
+                self.damage_label.setStyleSheet(f"color: {Constants.COLOR_GOOD};")
+
+    def _update_status_info(self, data):
+        """ステータス情報を更新"""
+        engine_enabled = data.get("engineEnabled", False)
+        self.engine_label.setText(f"エンジン: {'始動' if engine_enabled else '停止'}")
+        self.engine_label.setStyleSheet(
+            f"color: {self.game_config.theme_color if engine_enabled else '#e0e0e0'};"
+        )
+
+        electric_enabled = data.get("electricEnabled", False)
+        self.electric_label.setText(f"電源: {'ON' if electric_enabled else 'OFF'}")
+        self.electric_label.setStyleSheet(
+            f"color: {self.game_config.theme_color if electric_enabled else '#e0e0e0'};"
+        )
+
+        park_brake = data.get("parkBrake", False)
+        self.parking_brake_label.setText(
+            f"パーキングブレーキ: {'ON' if park_brake else 'OFF'}"
+        )
+        self.parking_brake_label.setStyleSheet(
+            f"color: {Constants.COLOR_WARNING if park_brake else '#e0e0e0'};"
+        )
+
+        cruise_control = data.get("cruiseControl", False)
+        self.cruise_control_label.setText(
+            f"クルーズコントロール: {'ON' if cruise_control else 'OFF'}"
+        )
+        self.cruise_control_label.setStyleSheet(
+            f"color: {self.game_config.theme_color if cruise_control else '#e0e0e0'};"
+        )
+
+        # ライト状態
+        lights = []
+        if data.get("lightsParking", False):
+            lights.append("P")
+        if data.get("lightsBeamLow", False):
+            lights.append("Low")
+        if data.get("lightsBeamHigh", False):
+            lights.append("High")
+        if data.get("lightsHazards", False):
+            lights.append("ハザード")
+
+        lights_text = ", ".join(lights) if lights else "OFF"
+        self.lights_label.setText(f"ライト: {lights_text}")
+
+        wipers = data.get("wipers", False)
+        self.wipers_label.setText(f"ワイパー: {'ON' if wipers else 'OFF'}")
+
+    def _update_warnings(self, data):
+        """警告情報を更新"""
+        fuel_warning = data.get("fuelWarning", False)
+        self.fuel_warning_label.setText(
+            f"燃料警告: {'⚠ 警告' if fuel_warning else 'OK'}"
+        )
+        self.fuel_warning_label.setStyleSheet(
+            f"color: {Constants.COLOR_DANGER if fuel_warning else Constants.COLOR_GOOD};"
+        )
+
+        air_pressure_warning = data.get("airPressureWarning", False)
+        self.air_pressure_warning_label.setText(
+            f"エア圧警告: {'⚠ 警告' if air_pressure_warning else 'OK'}"
+        )
+        self.air_pressure_warning_label.setStyleSheet(
+            f"color: {Constants.COLOR_DANGER if air_pressure_warning else Constants.COLOR_GOOD};"
+        )
+
+        oil_pressure_warning = data.get("oilPressureWarning", False)
+        self.oil_pressure_warning_label.setText(
+            f"油圧警告: {'⚠ 警告' if oil_pressure_warning else 'OK'}"
+        )
+        self.oil_pressure_warning_label.setStyleSheet(
+            f"color: {Constants.COLOR_DANGER if oil_pressure_warning else Constants.COLOR_GOOD};"
+        )
+
+        water_temp_warning = data.get("waterTemperatureWarning", False)
+        self.water_temp_warning_label.setText(
+            f"水温警告: {'⚠ 警告' if water_temp_warning else 'OK'}"
+        )
+        self.water_temp_warning_label.setStyleSheet(
+            f"color: {Constants.COLOR_DANGER if water_temp_warning else Constants.COLOR_GOOD};"
+        )
 
     def handle_error(self, error_msg: str):
         """エラーを処理"""
